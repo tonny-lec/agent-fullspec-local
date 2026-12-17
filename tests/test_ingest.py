@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import psycopg
 import pytest
 from openpyxl import Workbook
 from rdflib import Graph, RDF
 
-from agent_fullspec.config import get_settings
-from agent_fullspec.ingest.external import ingest_db_schema, ingest_http_api
+from agent_fullspec.config import Settings, get_settings
+from agent_fullspec.ingest.external import ingest_db_schema, ingest_http_api, resolve_env_value
 from agent_fullspec.ingest.models import (
     DbSchemaSourceConfig,
     DocSourceConfig,
@@ -23,6 +25,7 @@ from agent_fullspec.ingest.models import (
 )
 from agent_fullspec.ingest.pipeline import ingest_all
 from agent_fullspec.ingest.safety import EX, make_safe_entity_id
+from agent_fullspec.memory import MemoryLedger
 from agent_fullspec.ontology import OxigraphClient
 from agent_fullspec.rag import RagStore
 
@@ -423,3 +426,76 @@ def test_live_ingest_clean_rebuild_purges_excluded_and_sparql_escaping(tmp_path:
         tenant_id="tenant-a",
     )
     assert escaped_res == []
+
+
+def test_resolve_secret_from_dotenv_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TEST_DB_DSN", raising=False)
+    monkeypatch.delenv("TEST_API_TOKEN", raising=False)
+    (tmp_path / ".env").write_text(
+        "TEST_DB_DSN=sqlite:///unused\nTEST_API_TOKEN=tok-from-dotenv\n",
+        encoding="utf-8",
+    )
+
+    assert resolve_env_value("TEST_DB_DSN", tmp_path) == "sqlite:///unused"
+    assert resolve_env_value("TEST_API_TOKEN", tmp_path) == "tok-from-dotenv"
+
+    monkeypatch.setenv("TEST_API_TOKEN", "tok-from-os-env")
+    assert resolve_env_value("TEST_API_TOKEN", tmp_path) == "tok-from-os-env"
+
+
+def test_live_postgres_db_schema_multi_schema_and_views(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = get_settings()
+    ledger = MemoryLedger(settings)
+    if not ledger.health_check():
+        pytest.skip("Live Docker Postgres is not running; start with `docker compose up -d`")
+
+    ledger.ensure_schema()
+    monkeypatch.delenv("WORK_PG_DSN", raising=False)
+    (tmp_path / ".env").write_text(
+        f"WORK_PG_DSN={settings.postgres_dsn}\n",
+        encoding="utf-8",
+    )
+    local_settings = Settings(project_root=tmp_path)
+
+    with psycopg.connect(settings.postgres_dsn, connect_timeout=5) as conn:
+        with conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS test_bi")
+            cur.execute("CREATE TABLE IF NOT EXISTS test_bi.dim_items (id INT PRIMARY KEY)")
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS test_bi.fact_orders "
+                "(id INT PRIMARY KEY, item_id INT REFERENCES test_bi.dim_items(id))"
+            )
+            cur.execute("CREATE OR REPLACE VIEW test_bi.v_orders AS SELECT id FROM test_bi.fact_orders")
+        conn.commit()
+
+    try:
+        g = Graph()
+        cfg = DbSchemaSourceConfig(
+            name="live-pg",
+            type="db_schema",
+            engine="postgres",
+            dsn_env="WORK_PG_DSN",
+            tenant_id="tenant-a",
+            allowed_roles=["operator"],
+        )
+        chunks = ingest_db_schema(cfg, g, local_settings, tmp_path)
+        titles = {c.title for c in chunks}
+        assert "live-pg: table audit_log" in titles
+        assert "live-pg: table test_bi.dim_items" in titles
+        assert "live-pg: table test_bi.fact_orders" in titles
+        assert "live-pg: table test_bi.v_orders" in titles
+
+        fact_id = make_safe_entity_id("tbl", "live-pg:test_bi.fact_orders")
+        dim_id = make_safe_entity_id("tbl", "live-pg:test_bi.dim_items")
+        view_id = make_safe_entity_id("tbl", "live-pg:test_bi.v_orders")
+        assert (EX[fact_id], RDF.type, EX.DatabaseTable) in g
+        assert (EX[view_id], RDF.type, EX.DatabaseTable) in g
+        assert (EX[fact_id], EX.dependsOn, EX[dim_id]) in g
+    finally:
+        with psycopg.connect(settings.postgres_dsn, connect_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DROP SCHEMA IF EXISTS test_bi CASCADE")
+            conn.commit()

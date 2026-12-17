@@ -73,7 +73,8 @@ class DbSchemaSourceConfig(_BaseSourceConfig):
     engine: Literal["sqlite", "postgres"]
     dsn_or_path: str = Field(default="", max_length=500)
     dsn_env: str | None = Field(default=None, max_length=128)
-    max_tables: int = Field(default=200, ge=1, le=1000)
+    schemas: list[str] = Field(default_factory=list, max_length=50)
+    max_tables: int = Field(default=200, ge=1, le=2000)
 
 
 class HttpApiSourceConfig(_BaseSourceConfig):

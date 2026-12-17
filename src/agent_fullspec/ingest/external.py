@@ -9,11 +9,25 @@ from urllib.parse import urlparse
 
 import httpx
 import psycopg
+from dotenv import dotenv_values
 from rdflib import Graph, Literal as RDFLiteral, RDF, RDFS
 
 from agent_fullspec.config import Settings
 from agent_fullspec.ingest.models import DbSchemaSourceConfig, HttpApiSourceConfig, IngestedChunk
 from agent_fullspec.ingest.safety import EX, make_safe_entity_id, redact_record
+
+
+def resolve_env_value(var_name: str, project_root: Path) -> str:
+    """Resolve a secret/DSN from os.environ first, falling back to project_root/.env."""
+    direct = os.environ.get(var_name, "")
+    if direct:
+        return direct
+    env_path = project_root / ".env"
+    if not env_path.exists():
+        return ""
+    parsed = dotenv_values(env_path)
+    val = parsed.get(var_name)
+    return str(val) if val else ""
 
 
 def _ingest_sqlite_schema(
@@ -22,7 +36,12 @@ def _ingest_sqlite_schema(
     settings: Settings,
     base_dir: Path,
 ) -> list[IngestedChunk]:
-    db_path = Path(cfg.dsn_or_path)
+    raw_path = (
+        resolve_env_value(cfg.dsn_env, settings.project_root) if cfg.dsn_env else cfg.dsn_or_path
+    )
+    if not raw_path:
+        raise ValueError(f"SQLite path missing for source {cfg.name}")
+    db_path = Path(raw_path)
     if not db_path.is_absolute():
         db_path = base_dir / db_path
     resolved = db_path.resolve(strict=True)
@@ -86,7 +105,7 @@ def _ingest_postgres_schema(
     graph: Graph,
     settings: Settings,
 ) -> list[IngestedChunk]:
-    dsn = os.environ.get(cfg.dsn_env, "") if cfg.dsn_env else cfg.dsn_or_path
+    dsn = resolve_env_value(cfg.dsn_env, settings.project_root) if cfg.dsn_env else cfg.dsn_or_path
     if not dsn:
         raise ValueError(f"PostgreSQL DSN missing for source {cfg.name}")
 
@@ -100,76 +119,95 @@ def _ingest_postgres_schema(
         options=f"-c default_transaction_read_only=on -c statement_timeout={stmt_ms}",
     ) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT table_name
-                FROM information_schema.tables
-                WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-                ORDER BY table_name
-                LIMIT %s
-                """,
-                (cfg.max_tables,),
-            )
-            tables = [r[0] for r in cur.fetchall()]
+            if cfg.schemas:
+                cur.execute(
+                    """
+                    SELECT table_schema, table_name, table_type
+                    FROM information_schema.tables
+                    WHERE table_schema = ANY(%s)
+                      AND table_type IN ('BASE TABLE', 'VIEW')
+                    ORDER BY table_schema, table_name
+                    LIMIT %s
+                    """,
+                    (cfg.schemas, cfg.max_tables),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT table_schema, table_name, table_type
+                    FROM information_schema.tables
+                    WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                      AND table_type IN ('BASE TABLE', 'VIEW')
+                    ORDER BY table_schema, table_name
+                    LIMIT %s
+                    """,
+                    (cfg.max_tables,),
+                )
+            tables = [(r[0], r[1], r[2]) for r in cur.fetchall()]
 
-            for table_name in tables:
+            for table_schema, table_name, table_type in tables:
                 cur.execute(
                     """
                     SELECT column_name, data_type
                     FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = %s
+                    WHERE table_schema = %s AND table_name = %s
                     ORDER BY ordinal_position
                     LIMIT 100
                     """,
-                    (table_name,),
+                    (table_schema, table_name),
                 )
                 cols = [f"{r[0]}:{r[1]}" for r in cur.fetchall()]
 
                 cur.execute(
                     """
-                    SELECT DISTINCT ccu.table_name
+                    SELECT DISTINCT ccu.table_schema, ccu.table_name
                     FROM information_schema.table_constraints tc
                     JOIN information_schema.constraint_column_usage ccu
                       ON tc.constraint_name = ccu.constraint_name
-                     AND tc.table_schema = ccu.table_schema
+                     AND tc.constraint_schema = ccu.constraint_schema
                     WHERE tc.constraint_type = 'FOREIGN KEY'
-                      AND tc.table_schema = 'public'
+                      AND tc.table_schema = %s
                       AND tc.table_name = %s
                     LIMIT 50
                     """,
-                    (table_name,),
+                    (table_schema, table_name),
                 )
-                fk_targets = sorted({r[0] for r in cur.fetchall() if r[0]})
+                fk_targets = sorted({(r[0], r[1]) for r in cur.fetchall() if r[0] and r[1]})
 
-                table_id = make_safe_entity_id("tbl", f"{cfg.name}:{table_name}")
+                qualified = table_name if table_schema == "public" else f"{table_schema}.{table_name}"
+                table_id = make_safe_entity_id("tbl", f"{cfg.name}:{table_schema}.{table_name}")
                 node_uri = EX[table_id]
                 graph.add((node_uri, RDF.type, EX.DatabaseTable))
                 graph.add((node_uri, RDF.type, EX.Resource))
-                graph.add((node_uri, RDFS.label, RDFLiteral(table_name[:200])))
+                graph.add((node_uri, RDFS.label, RDFLiteral(qualified[:200])))
                 graph.add((node_uri, EX.tenantId, RDFLiteral(cfg.tenant_id)))
                 graph.add((node_uri, EX.sensitivity, RDFLiteral("internal")))
-                graph.add((node_uri, EX.sourcePath, RDFLiteral(f"postgres:{table_name}")))
+                graph.add((node_uri, EX.sourcePath, RDFLiteral(f"postgres:{table_schema}.{table_name}")))
                 for col in cols[:50]:
                     graph.add((node_uri, EX.hasColumn, RDFLiteral(col[:120])))
-                for target_tbl in fk_targets:
-                    target_id = make_safe_entity_id("tbl", f"{cfg.name}:{target_tbl}")
+                for target_schema, target_tbl in fk_targets:
+                    target_id = make_safe_entity_id("tbl", f"{cfg.name}:{target_schema}.{target_tbl}")
                     graph.add((node_uri, EX.dependsOn, EX[target_id]))
 
+                fk_labels = [
+                    t if s == "public" else f"{s}.{t}" for s, t in fk_targets
+                ]
+                kind_label = "view" if table_type == "VIEW" else "table"
                 content = (
-                    f"Table {table_name} (postgres). Columns: {', '.join(cols)}. "
-                    f"Foreign keys: {', '.join(fk_targets) if fk_targets else 'none'}."
+                    f"{kind_label.title()} {qualified} (postgres). Columns: {', '.join(cols)}. "
+                    f"Foreign keys: {', '.join(fk_labels) if fk_labels else 'none'}."
                 )
                 chunks.append(
                     IngestedChunk(
                         doc_id=f"{table_id}-schema"[:128],
-                        title=f"{cfg.name}: table {table_name}"[:200],
+                        title=f"{cfg.name}: table {qualified}"[:200],
                         content=content[:4000],
                         tenant_id=cfg.tenant_id,
                         allowed_roles=cfg.allowed_roles,
                         resource_id=table_id,
                         source_name=cfg.name,
                         source_type=cfg.type,
-                        source_path=f"postgres:{table_name}"[:500],
+                        source_path=f"postgres:{table_schema}.{table_name}"[:500],
                     )
                 )
     return chunks
@@ -216,7 +254,7 @@ def ingest_http_api(
 
     headers: dict[str, str] = {}
     for header_name, env_var in cfg.headers_env.items():
-        val = os.environ.get(env_var, "")
+        val = resolve_env_value(env_var, settings.project_root)
         if val:
             headers[header_name] = val
 

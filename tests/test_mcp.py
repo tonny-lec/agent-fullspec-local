@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import uuid
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from agent_fullspec.config import Settings, get_settings
 from agent_fullspec.mcp_server import build_mcp_server
@@ -76,45 +77,19 @@ async def test_mcp_policy_check_fail_closed_and_injection_blocked() -> None:
     assert "Identifier" in str(cause) or "Error executing tool ontology_get_dependencies" in str(cause)
 
 
-def test_mcp_stdio_jsonrpc_initialize_and_list_tools() -> None:
+async def test_mcp_stdio_jsonrpc_initialize_and_list_tools() -> None:
     project_root = Path(__file__).resolve().parents[1]
-    messages = "\n".join(
-        [
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {},
-                        "clientInfo": {"name": "pytest", "version": "1.0"},
-                    },
-                }
-            ),
-            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-        ]
-    ) + "\n"
-
-    proc = subprocess.run(
-        [sys.executable, "-m", "agent_fullspec.cli", "mcp"],
+    server_params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "agent_fullspec.cli", "mcp"],
         cwd=str(project_root),
-        input=messages,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
     )
-    assert proc.returncode == 0, f"stderr={proc.stderr}"
-
-    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    assert len(lines) >= 2
-    parsed = [json.loads(line) for line in lines]
-    tools_resp = next((msg for msg in parsed if msg.get("id") == 2), None)
-    assert tools_resp is not None
-    returned_names = {t["name"] for t in tools_resp["result"]["tools"]}
-    assert EXPECTED_TOOLS.issubset(returned_names)
+    async with stdio_client(server_params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools_result = await session.list_tools()
+            returned_names = {t.name for t in tools_result.tools}
+            assert EXPECTED_TOOLS.issubset(returned_names)
 
 
 async def test_mcp_live_tools_end_to_end() -> None:
