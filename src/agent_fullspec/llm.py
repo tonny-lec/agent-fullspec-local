@@ -11,6 +11,7 @@ import httpx
 
 from agent_fullspec.config import Settings
 from agent_fullspec.models import ActionRequestInput, LLMProposal, RagChunk
+from agent_fullspec.telemetry import redact_value
 
 
 class LLMClientError(RuntimeError):
@@ -146,7 +147,8 @@ class LLMAdapter:
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 if status in (400, 401, 403, 404, 422):
-                    raise LLMClientError(f"{target} non-retryable HTTP {status}") from exc
+                    detail = str(redact_value((exc.response.text or "")[:300]))
+                    raise LLMClientError(f"{target} non-retryable HTTP {status}: {detail}") from exc
                 last_error = exc
             except httpx.HTTPError as exc:
                 last_error = exc
@@ -170,7 +172,7 @@ class LLMAdapter:
                     json={
                         "model": self._settings.openai_model,
                         "messages": [{"role": "user", "content": prompt}],
-                        "max_tokens": 256,
+                        "max_completion_tokens": 1024,
                     },
                 )
                 resp.raise_for_status()

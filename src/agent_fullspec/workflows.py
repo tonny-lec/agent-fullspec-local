@@ -9,7 +9,7 @@ from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from agent_fullspec.config import get_settings
-    from agent_fullspec.llm import LLMAdapter
+    from agent_fullspec.llm import LLMAdapter, LLMClientError
     from agent_fullspec.memory import MemoryLedger
     from agent_fullspec.models import (
         ActionRequestInput,
@@ -100,7 +100,17 @@ def draft_llm_proposal(
     with tracer.start_as_current_span("activity.draft_llm_proposal") as span:
         span.set_attribute("llm.provider", settings.llm_provider)
         adapter = LLMAdapter(settings)
-        proposal = adapter.propose(req, dependencies, chunks)
+        try:
+            proposal = adapter.propose(req, dependencies, chunks)
+        except LLMClientError as exc:
+            msg = str(exc)
+            if "non-retryable HTTP" in msg or "is not configured" in msg:
+                raise ApplicationError(
+                    msg,
+                    type="LLM_CLIENT_ERROR",
+                    non_retryable=True,
+                ) from exc
+            raise
         log_event(
             "llm_proposed",
             idempotency_key=req.idempotency_key,

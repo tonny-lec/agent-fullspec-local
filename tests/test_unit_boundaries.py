@@ -98,14 +98,56 @@ def test_llm_adapter_mock_replay_and_no_retry_on_400(monkeypatch: pytest.MonkeyP
         nonlocal calls
         calls += 1
         request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
-        response = httpx.Response(400, request=request)
+        response = httpx.Response(
+            400,
+            request=request,
+            text='{"error":{"message":"Unsupported parameter: Bearer sk-leak"}}',
+        )
         raise httpx.HTTPStatusError("Bad request", request=request, response=response)
 
     monkeypatch.setattr(LLMAdapter, "_dispatch_http", _fail_400)
     adapter = LLMAdapter(Settings(llm_provider="openai", openai_api_key="dummy"))
-    with pytest.raises(LLMClientError, match="non-retryable HTTP 400"):
+    with pytest.raises(LLMClientError) as exc_info:
         adapter.propose(req, [], [])
+    err_msg = str(exc_info.value)
+    assert "non-retryable HTTP 400" in err_msg
+    assert "Unsupported parameter" in err_msg
+    assert "sk-leak" not in err_msg
+    assert "[REDACTED]" in err_msg
     assert calls == 1
+
+
+def test_openai_payload_uses_max_completion_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    class _FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            return None
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def post(self, url: str, headers: dict[str, str], json: dict[str, object]) -> httpx.Response:
+            captured["url"] = url
+            captured["json"] = json
+            req = httpx.Request("POST", url)
+            return httpx.Response(
+                200,
+                request=req,
+                json={"choices": [{"message": {"content": "Plan ready."}}]},
+            )
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    adapter = LLMAdapter(Settings(llm_provider="openai", openai_api_key="dummy", openai_model="gpt-4o-mini"))
+    out = adapter._dispatch_http("openai", "Summarize plan")
+    assert out == "Plan ready."
+    body = captured["json"]
+    assert isinstance(body, dict)
+    assert "max_completion_tokens" in body
+    assert "max_tokens" not in body
 
 
 def test_log_event_redacts_secrets() -> None:
