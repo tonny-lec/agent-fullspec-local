@@ -279,3 +279,30 @@ def test_live_ingest_into_oxigraph_and_qdrant(tmp_path: Path) -> None:
 
     op_hits = rag.search("helper.run", tenant_id="tenant-a", actor_role="operator")
     assert any("live-repo: app.py" in h.title for h in op_hits)
+
+
+def test_docs_exclude_dirs_skips_nested_repo(tmp_path: Path) -> None:
+    harness_dir = tmp_path / "harness"
+    nested_dir = harness_dir / "nested"
+    nested_dir.mkdir(parents=True)
+    (harness_dir / "note.md").write_text("# Outer Note\nImportant harness note.\n", encoding="utf-8")
+    (nested_dir / "secret_repo_doc.md").write_text("# Inner Repo\nShould be skipped.\n", encoding="utf-8")
+
+    out_ttl = tmp_path / "exclude.ttl"
+    manifest = SourcesManifest(
+        sources=[
+            DocSourceConfig(
+                name="outer-docs",
+                type="docs",
+                path=str(harness_dir),
+                tenant_id="tenant-a",
+                allowed_roles=["viewer", "operator"],
+                exclude_dirs=["nested"],
+            )
+        ]
+    )
+    summary = ingest_all(manifest, get_settings(), push_to_stores=False, output_ttl_path=out_ttl)
+    assert summary.total_chunks == 1
+    ttl_text = out_ttl.read_text(encoding="utf-8")
+    assert "note.md" in ttl_text
+    assert "secret_repo_doc.md" not in ttl_text

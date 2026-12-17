@@ -9,9 +9,10 @@ from pydantic import ValidationError
 
 from agent_fullspec.config import Settings
 from agent_fullspec.llm import LLMAdapter, LLMClientError
-from agent_fullspec.models import ActionRequestInput, Actor, ResourceRef
+from agent_fullspec.models import ActionRequestInput, Actor, RagChunk, ResourceRef
 from agent_fullspec.ontology import validate_action_request_shacl
 from agent_fullspec.policy import OpaClient
+from agent_fullspec.rag import LocalHashEmbedder
 from agent_fullspec.telemetry import log_event
 
 
@@ -119,3 +120,34 @@ def test_log_event_redacts_secrets() -> None:
     assert parsed["authorization"] == "[REDACTED]"
     assert parsed["nested"]["password"] == "[REDACTED]"
     assert parsed["nested"]["safe"] == "ok"
+
+
+def test_rag_chunk_accepts_long_ingested_doc_id() -> None:
+    long_id = "mod-" + ("a" * 80) + "-c21"
+    chunk = RagChunk(
+        doc_id=long_id,
+        title="Sample module",
+        content="SQL module content",
+        tenant_id="tenant-a",
+        resource_id="res-1",
+        score=0.9,
+    )
+    assert len(chunk.doc_id) == len(long_id)
+
+
+def test_local_embedder_supports_japanese_ngrams() -> None:
+    embedder = LocalHashEmbedder()
+    q_vec = embedder.embed("品質評価報告書")
+    match_vec = embedder.embed("品質評価報告書の作成手順を確認する")
+    other_jp_vec = embedder.embed("サーバー再起動の手順書")
+    code_vec = embedder.embed("def worker_main(): pass")
+
+    def _cosine(a: list[float], b: list[float]) -> float:
+        return sum(x * y for x, y in zip(a, b, strict=True))
+
+    sim_match = _cosine(q_vec, match_vec)
+    sim_other = _cosine(q_vec, other_jp_vec)
+    sim_code = _cosine(q_vec, code_vec)
+    assert sim_match > 0.4
+    assert sim_match > sim_other
+    assert sim_match > sim_code

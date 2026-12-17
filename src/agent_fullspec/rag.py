@@ -24,8 +24,9 @@ from qdrant_client.models import (
 from agent_fullspec.config import Settings
 from agent_fullspec.models import RagChunk
 
-VECTOR_DIM = 128
+VECTOR_DIM = 512
 _TOKEN_RE = re.compile(r"[a-z0-9_-]+")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]+")
 
 
 class Embedder(Protocol):
@@ -33,7 +34,7 @@ class Embedder(Protocol):
 
 
 class LocalHashEmbedder:
-    """Deterministic zero-dependency 128-dim embedding using blake2b token+trigram hashing."""
+    """Deterministic zero-dependency 512-dim embedding using ASCII + CJK n-gram blake2b hashing."""
 
     def embed(self, text: str) -> list[float]:
         vec = [0.0] * VECTOR_DIM
@@ -43,6 +44,15 @@ class LocalHashEmbedder:
         for tok in tokens:
             if len(tok) >= 3:
                 features.extend(tok[i : i + 3] for i in range(len(tok) - 2))
+
+        for run in _CJK_RE.findall(normalized):
+            if len(run) == 1:
+                features.append(run)
+            else:
+                features.extend(run[i : i + 2] for i in range(len(run) - 1))
+                if len(run) >= 3:
+                    features.extend(run[i : i + 3] for i in range(len(run) - 2))
+
         if not features:
             features = [normalized or "empty"]
 
@@ -117,11 +127,17 @@ class RagStore:
 
     def ensure_collection(self) -> None:
         existing = {c.name for c in self._client.get_collections().collections}
-        if self._collection not in existing:
-            self._client.create_collection(
-                collection_name=self._collection,
-                vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
-            )
+        if self._collection in existing:
+            info = self._client.get_collection(self._collection)
+            vectors_cfg = info.config.params.vectors
+            current_size = getattr(vectors_cfg, "size", None)
+            if current_size == VECTOR_DIM:
+                return
+            self._client.delete_collection(collection_name=self._collection)
+        self._client.create_collection(
+            collection_name=self._collection,
+            vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
+        )
 
     def seed_sample_docs(self) -> int:
         self.ensure_collection()

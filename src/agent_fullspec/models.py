@@ -64,7 +64,7 @@ class OntologyCheckResult(StrictModel):
 
 
 class RagChunk(StrictModel):
-    doc_id: str = Field(..., min_length=1, max_length=64)
+    doc_id: str = Field(..., min_length=1, max_length=128)
     title: str = Field(..., min_length=1, max_length=200)
     content: str = Field(..., min_length=1, max_length=4000)
     tenant_id: str = Field(..., min_length=1, max_length=64)

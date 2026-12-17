@@ -34,6 +34,7 @@ def ingest_docs(cfg: DocSourceConfig, graph: Graph, base_dir: Path) -> list[Inge
         extensions=normalize_extensions(cfg.extensions),
         max_files=cfg.max_files,
         max_file_bytes=cfg.max_file_bytes,
+        extra_ignored_dirs=set(cfg.exclude_dirs),
     )
 
     chunks: list[IngestedChunk] = []

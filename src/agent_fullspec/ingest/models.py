@@ -25,6 +25,7 @@ class DocSourceConfig(_BaseSourceConfig):
     type: Literal["docs"]
     path: str = Field(..., min_length=1, max_length=500)
     extensions: list[str] = Field(default_factory=lambda: [".md", ".txt"])
+    exclude_dirs: list[str] = Field(default_factory=list, max_length=50)
     max_files: int = Field(default=500, ge=1, le=5000)
     max_file_bytes: int = Field(default=2_000_000, ge=1024, le=20_000_000)
 

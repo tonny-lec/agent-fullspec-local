@@ -72,11 +72,13 @@ def safe_iter_files(
     extensions: set[str],
     max_files: int,
     max_file_bytes: int,
+    extra_ignored_dirs: set[str] | None = None,
 ) -> list[Path]:
     """Safely walk root without following symlinks outside root or reading secret/oversized files."""
     if not root.exists():
         raise FileNotFoundError(f"Configured source path does not exist: {root}")
     root_resolved = root.resolve(strict=True)
+    ignored_dirs = IGNORED_DIR_NAMES | (extra_ignored_dirs or set())
 
     if root_resolved.is_file():
         if (
@@ -89,7 +91,7 @@ def safe_iter_files(
 
     collected: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIR_NAMES)
+        dirnames[:] = sorted(d for d in dirnames if d not in ignored_dirs)
         current_dir = Path(dirpath)
         for fname in sorted(filenames):
             candidate = current_dir / fname
