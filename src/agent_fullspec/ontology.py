@@ -56,6 +56,17 @@ def validate_action_request_shacl(
     return bool(conforms), str(results_text)[:4000]
 
 
+_RDF_TYPE_ALLOWLIST = {
+    "any": "ex:Resource",
+    "Resource": "ex:Resource",
+    "CodeModule": "ex:CodeModule",
+    "DatabaseTable": "ex:DatabaseTable",
+    "Document": "ex:Document",
+    "TabularRecord": "ex:TabularRecord",
+    "ApiItem": "ex:ApiItem",
+}
+
+
 class OxigraphClient:
     """HTTP SPARQL / Graph Store client for Oxigraph with explicit timeouts and ID safety."""
 
@@ -66,6 +77,19 @@ class OxigraphClient:
 
     def _client(self) -> httpx.Client:
         return httpx.Client(timeout=self._timeout, verify=self._ssl_context)
+
+    def _run_sparql_select(self, sparql: str) -> list[dict[str, dict[str, str]]]:
+        with self._client() as client:
+            resp = client.post(
+                f"{self._base_url}/query",
+                content=sparql,
+                headers={
+                    "Content-Type": "application/sparql-query",
+                    "Accept": "application/sparql-results+json",
+                },
+            )
+            resp.raise_for_status()
+            return resp.json().get("results", {}).get("bindings", [])
 
     def health_check(self) -> bool:
         query = "ASK { ?s ?p ?o }"
@@ -109,17 +133,7 @@ WHERE {{
 }}
 LIMIT 1
 """
-        with self._client() as client:
-            resp = client.post(
-                f"{self._base_url}/query",
-                content=sparql,
-                headers={
-                    "Content-Type": "application/sparql-query",
-                    "Accept": "application/sparql-results+json",
-                },
-            )
-            resp.raise_for_status()
-            bindings = resp.json().get("results", {}).get("bindings", [])
+        bindings = self._run_sparql_select(sparql)
         if not bindings:
             return None
         row = bindings[0]
@@ -144,19 +158,74 @@ WHERE {{
 ORDER BY ?dep
 LIMIT {bounded_limit}
 """
-        with self._client() as client:
-            resp = client.post(
-                f"{self._base_url}/query",
-                content=sparql,
-                headers={
-                    "Content-Type": "application/sparql-query",
-                    "Accept": "application/sparql-results+json",
-                },
-            )
-            resp.raise_for_status()
-            bindings = resp.json().get("results", {}).get("bindings", [])
-        deps: list[str] = []
+        bindings = self._run_sparql_select(sparql)
+        return [row["dep"]["value"].removeprefix(_EX_PREFIX) for row in bindings]
+
+    def get_dependents(self, resource_id: str, limit: int = 50) -> list[str]:
+        """Return upstream entities that transitively depend on resource_id."""
+        safe_id = validate_safe_id(resource_id)
+        bounded_limit = max(1, min(limit, 100))
+        sparql = f"""
+PREFIX ex: <{_EX_PREFIX}>
+SELECT DISTINCT ?src
+WHERE {{
+  ?src ex:dependsOn+ ex:{safe_id} .
+}}
+ORDER BY ?src
+LIMIT {bounded_limit}
+"""
+        bindings = self._run_sparql_select(sparql)
+        return [row["src"]["value"].removeprefix(_EX_PREFIX) for row in bindings]
+
+    def search_entities(
+        self,
+        keyword: str,
+        tenant_id: str,
+        rdf_type: str = "any",
+        limit: int = 20,
+    ) -> list[dict[str, str]]:
+        """Safely list tenant entities by allowlisted rdf:type and filter by keyword in Python."""
+        safe_tenant = validate_safe_id(tenant_id)
+        sparql_type = _RDF_TYPE_ALLOWLIST.get(rdf_type)
+        if sparql_type is None:
+            raise ValueError(f"Unsupported rdf_type: {rdf_type!r}")
+        bounded_limit = max(1, min(limit, 50))
+        sparql = f"""
+PREFIX ex: <{_EX_PREFIX}>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT DISTINCT ?s ?label ?path ?sensitivity
+WHERE {{
+  ?s a {sparql_type} ;
+     ex:tenantId "{safe_tenant}" .
+  OPTIONAL {{ ?s rdfs:label ?label }}
+  OPTIONAL {{ ?s ex:sourcePath ?path }}
+  OPTIONAL {{ ?s ex:sensitivity ?sensitivity }}
+}}
+ORDER BY ?s
+LIMIT 500
+"""
+        bindings = self._run_sparql_select(sparql)
+        needle = keyword.strip().lower()
+        results: list[dict[str, str]] = []
         for row in bindings:
-            uri = row["dep"]["value"]
-            deps.append(uri.removeprefix(_EX_PREFIX))
-        return deps
+            entity_id = row["s"]["value"].removeprefix(_EX_PREFIX)
+            label = row.get("label", {}).get("value", "")
+            path = row.get("path", {}).get("value", "")
+            sensitivity = row.get("sensitivity", {}).get("value", "")
+            if needle and not (
+                needle in entity_id.lower()
+                or needle in label.lower()
+                or needle in path.lower()
+            ):
+                continue
+            results.append(
+                {
+                    "entity_id": entity_id,
+                    "label": label,
+                    "source_path": path,
+                    "sensitivity": sensitivity,
+                }
+            )
+            if len(results) >= bounded_limit:
+                break
+        return results

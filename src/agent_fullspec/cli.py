@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -254,6 +256,36 @@ def cmd_guard(settings: Settings) -> int:
     return 1
 
 
+def cmd_mcp(settings: Settings) -> int:
+    from agent_fullspec.mcp_server import run_stdio_server
+
+    run_stdio_server(settings)
+    return 0
+
+
+def cmd_mcp_config(settings: Settings) -> int:
+    uv_bin = shutil.which("uv") or "uv"
+    root = str(settings.project_root)
+
+    generic_json = {
+        "mcpServers": {
+            "agent-fullspec": {
+                "command": uv_bin,
+                "args": ["run", "--directory", root, "agent", "mcp"],
+            }
+        }
+    }
+    print("=== 1. Generic MCP JSON (VS Code / Cursor / Claude Desktop / Antigravity) ===")
+    print(json.dumps(generic_json, indent=2))
+    print("\n=== 2. Claude Code CLI ===")
+    print(f"claude mcp add agent-fullspec -- {uv_bin} run --directory {root} agent mcp")
+    print("\n=== 3. Codex CLI (~/.codex/config.toml) ===")
+    print("[mcp_servers.agent_fullspec]")
+    print(f'command = "{uv_bin}"')
+    print(f'args = ["run", "--directory", "{root}", "agent", "mcp"]')
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent", description="Full-spec local AI agent CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -273,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     ask_p.add_argument("--resource", default=None)
 
     sub.add_parser("guard", help="Verify gitignore & staging hygiene for local_workspace and .env")
+    sub.add_parser("mcp", help="Run stdio MCP server for coding agents")
+    sub.add_parser("mcp-config", help="Print ready-to-copy MCP client configs")
 
     args = parser.parse_args(argv)
     settings = get_settings()
@@ -294,6 +328,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_ask(settings, args.query, args.tenant, args.role, args.resource)
     if args.command == "guard":
         return cmd_guard(settings)
+    if args.command == "mcp":
+        return cmd_mcp(settings)
+    if args.command == "mcp-config":
+        return cmd_mcp_config(settings)
     return 1
 
 

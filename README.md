@@ -61,6 +61,21 @@ uv run agent ask "検索語" --tenant tenant-a --role operator
 - **実務向け認可ルール追加**：`policies/local/*.rego`（OPA が `--watch` で自動リロード、`.gitignore` 済み）
 - **安全境界**：取り込み対象の `.env` / 秘密鍵 / シークレット列は自動除外・マスクされ、外部ディレクトリへのシンボリックリンク脱出も拒否されます。
 
+## コーディングエージェント連携（MCP サーバー）
+
+入れ子リポジトリ内に AI 設定ファイルを置かずに、外部の AI コーディングエージェント（VS Code / Claude Code / Codex / Cursor / Antigravity 等）からこの基盤をそのまま呼び出せます。
+
+```bash
+uv run agent mcp-config   # お使いのクライアント向け設定を表示
+```
+
+提供される主な MCP ツール（全7種）：
+- `rag_search`：テナント・ロール ACL 付きの Qdrant 検索
+- `ontology_search_entities` / `ontology_get_dependencies`：Oxigraph 上のエンティティ検索と上下流影響範囲（Blast Radius）探索
+- `policy_check_action`：SHACL ＋ OPA（Fail-Closed）による事前認可チェック
+- `memory_get_recent` / `memory_append`：PostgreSQL の作業記憶（シークレット自動マスク）
+- `workflow_execute_action`：Temporal ワークフロー実行（高リスク時は人間承認待ちとして即返却）
+
 ## 停止・クリーンアップ
 
 ```bash
