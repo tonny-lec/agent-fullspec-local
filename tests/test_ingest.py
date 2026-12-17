@@ -306,3 +306,120 @@ def test_docs_exclude_dirs_skips_nested_repo(tmp_path: Path) -> None:
     ttl_text = out_ttl.read_text(encoding="utf-8")
     assert "note.md" in ttl_text
     assert "secret_repo_doc.md" not in ttl_text
+
+
+def test_mjs_relative_imports_and_sql_ddl_extraction(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "esm-repo"
+    (repo_dir / "sql").mkdir(parents=True)
+    (repo_dir / "src" / "handlers").mkdir(parents=True)
+    (repo_dir / "src" / "services").mkdir(parents=True)
+
+    (repo_dir / "sql" / "schema.sql").write_text(
+        """
+        CREATE TABLE public.master_metrics (
+            id INT PRIMARY KEY
+        );
+        CREATE TABLE public.quality_reports (
+            id INT PRIMARY KEY,
+            metric_id INT REFERENCES public.master_metrics(id)
+        );
+        CREATE OR REPLACE VIEW public.v_quality_summary AS
+        SELECT * FROM public.quality_reports JOIN public.master_metrics ON 1=1;
+        """,
+        encoding="utf-8",
+    )
+    (repo_dir / "src" / "index.mjs").write_text(
+        "import { handle } from './handlers/report.mjs';\nexport const run = () => handle();\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "src" / "handlers" / "report.mjs").write_text(
+        "import { loadQuality } from '../services/db.mjs';\nexport const handle = () => loadQuality();\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "src" / "services" / "db.mjs").write_text(
+        "export const loadQuality = () => 'SELECT * FROM quality_reports';\n",
+        encoding="utf-8",
+    )
+
+    out_ttl = tmp_path / "esm_sql.ttl"
+    manifest = SourcesManifest(
+        sources=[
+            RepoSourceConfig(
+                name="esm-app",
+                type="repo",
+                path=str(repo_dir),
+                tenant_id="tenant-a",
+                allowed_roles=["operator"],
+            )
+        ]
+    )
+    ingest_all(manifest, get_settings(), push_to_stores=False, output_ttl_path=out_ttl)
+    g = Graph().parse(str(out_ttl), format="turtle")
+
+    idx_id = make_safe_entity_id("mod", "esm-app:src/index.mjs")
+    rpt_id = make_safe_entity_id("mod", "esm-app:src/handlers/report.mjs")
+    db_id = make_safe_entity_id("mod", "esm-app:src/services/db.mjs")
+    assert (EX[idx_id], EX.dependsOn, EX[rpt_id]) in g
+    assert (EX[rpt_id], EX.dependsOn, EX[db_id]) in g
+
+    metrics_tbl = make_safe_entity_id("tbl", "esm-app:master_metrics")
+    reports_tbl = make_safe_entity_id("tbl", "esm-app:quality_reports")
+    summary_view = make_safe_entity_id("tbl", "esm-app:v_quality_summary")
+    assert (EX[metrics_tbl], RDF.type, EX.DatabaseTable) in g
+    assert (EX[reports_tbl], RDF.type, EX.DatabaseTable) in g
+    assert (EX[summary_view], RDF.type, EX.DatabaseTable) in g
+    assert (EX[reports_tbl], EX.dependsOn, EX[metrics_tbl]) in g
+    assert (EX[summary_view], EX.dependsOn, EX[reports_tbl]) in g
+    assert (EX[db_id], EX.dependsOn, EX[reports_tbl]) in g
+
+
+def test_live_ingest_clean_rebuild_purges_excluded_and_sparql_escaping(tmp_path: Path) -> None:
+    settings = get_settings()
+    if not OxigraphClient(settings).health_check() or not RagStore(settings).health_check():
+        pytest.skip("Live Docker stack is not running; start with `docker compose up -d`")
+
+    docs_root = tmp_path / "docs"
+    bk_dir = docs_root / "bk"
+    bk_dir.mkdir(parents=True)
+    (docs_root / "active.md").write_text("# Active\nactive_marker current spec\n", encoding="utf-8")
+    (bk_dir / "legacy.md").write_text("# Legacy\nlegacy_marker old backup spec\n", encoding="utf-8")
+
+    # 1. Initial ingest includes bk/legacy.md
+    m1 = SourcesManifest(
+        sources=[
+            DocSourceConfig(
+                name="clean-docs",
+                type="docs",
+                path=str(docs_root),
+                tenant_id="tenant-a",
+                allowed_roles=["operator"],
+            )
+        ]
+    )
+    ingest_all(m1, settings, push_to_stores=True, output_ttl_path=tmp_path / "m1.ttl")
+    rag = RagStore(settings)
+    assert any("legacy_marker" in h.content for h in rag.search("legacy_marker", "tenant-a", "operator"))
+
+    # 2. Re-ingest with exclude_dirs=["bk"] and clean_qdrant=True purges legacy_marker
+    m2 = SourcesManifest(
+        sources=[
+            DocSourceConfig(
+                name="clean-docs",
+                type="docs",
+                path=str(docs_root),
+                tenant_id="tenant-a",
+                allowed_roles=["operator"],
+                exclude_dirs=["bk"],
+            )
+        ]
+    )
+    ingest_all(m2, settings, push_to_stores=True, output_ttl_path=tmp_path / "m2.ttl")
+    assert not any("legacy_marker" in h.content for h in rag.search("legacy_marker", "tenant-a", "operator"))
+    assert any("active_marker" in h.content for h in rag.search("active_marker", "tenant-a", "operator"))
+
+    # 3. SPARQL literal escaping must safely handle quotes/backslashes without query failure
+    escaped_res = OxigraphClient(settings).search_entities(
+        keyword='bad"\\quote',
+        tenant_id="tenant-a",
+    )
+    assert escaped_res == []

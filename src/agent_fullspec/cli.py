@@ -172,7 +172,7 @@ def cmd_init_local(settings: Settings) -> int:
     return 0
 
 
-def cmd_ingest(settings: Settings, manifest_arg: str) -> int:
+def cmd_ingest(settings: Settings, manifest_arg: str, clean_qdrant: bool = True) -> int:
     from agent_fullspec.ingest.pipeline import ingest_all, load_manifest
 
     manifest_path = settings.resolve_path(manifest_arg)
@@ -180,7 +180,7 @@ def cmd_ingest(settings: Settings, manifest_arg: str) -> int:
         print(f"Manifest not found: {manifest_path}. Run `uv run agent init-local` first.")
         return 1
     manifest = load_manifest(manifest_path)
-    summary = ingest_all(manifest, settings, push_to_stores=True)
+    summary = ingest_all(manifest, settings, push_to_stores=True, clean_qdrant=clean_qdrant)
     print(
         f"Ingested {summary.total_chunks} chunk(s) and {summary.total_triples} RDF triple(s) "
         f"-> {summary.output_ttl_path}"
@@ -297,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ingest_p = sub.add_parser("ingest", help="Ingest read-only sources into Oxigraph and Qdrant")
     ingest_p.add_argument("--manifest", default="local_workspace/sources.yaml")
+    ingest_p.add_argument("--no-clean", action="store_true", help="Keep existing Qdrant chunks instead of rebuilding")
 
     ask_p = sub.add_parser("ask", help="Query ACL-filtered RAG and optional ontology dependencies")
     ask_p.add_argument("query")
@@ -323,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "init-local":
         return cmd_init_local(settings)
     if args.command == "ingest":
-        return cmd_ingest(settings, args.manifest)
+        return cmd_ingest(settings, args.manifest, clean_qdrant=not args.no_clean)
     if args.command == "ask":
         return cmd_ask(settings, args.query, args.tenant, args.role, args.resource)
     if args.command == "guard":

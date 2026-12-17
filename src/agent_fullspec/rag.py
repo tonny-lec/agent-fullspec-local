@@ -139,6 +139,16 @@ class RagStore:
             vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
         )
 
+    def reset_collection(self) -> None:
+        """Delete and recreate the Qdrant collection so removed/excluded sources are purged."""
+        existing = {c.name for c in self._client.get_collections().collections}
+        if self._collection in existing:
+            self._client.delete_collection(collection_name=self._collection)
+        self._client.create_collection(
+            collection_name=self._collection,
+            vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
+        )
+
     def seed_sample_docs(self) -> int:
         self.ensure_collection()
         points: list[PointStruct] = []

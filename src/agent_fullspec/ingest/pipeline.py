@@ -122,6 +122,7 @@ def ingest_all(
     manifest: SourcesManifest,
     settings: Settings,
     push_to_stores: bool = True,
+    clean_qdrant: bool = True,
     output_ttl_path: Path | None = None,
     base_dir: Path | None = None,
 ) -> IngestSummary:
@@ -176,7 +177,10 @@ def ingest_all(
         ttl_files.append(ttl_out)
 
         OxigraphClient(settings).seed_files(ttl_files)
-        RagStore(settings).upsert_chunks(all_chunks)
+        rag = RagStore(settings)
+        if clean_qdrant:
+            rag.reset_collection()
+        rag.upsert_chunks(all_chunks)
 
     return IngestSummary(
         total_chunks=len(all_chunks),

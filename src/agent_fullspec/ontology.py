@@ -67,6 +67,11 @@ _RDF_TYPE_ALLOWLIST = {
 }
 
 
+def _escape_sparql_string(value: str) -> str:
+    cleaned = value.replace("\r", " ").replace("\n", " ")[:128]
+    return cleaned.replace("\\", "\\\\").replace('"', '\\"')
+
+
 class OxigraphClient:
     """HTTP SPARQL / Graph Store client for Oxigraph with explicit timeouts and ID safety."""
 
@@ -184,12 +189,22 @@ LIMIT {bounded_limit}
         rdf_type: str = "any",
         limit: int = 20,
     ) -> list[dict[str, str]]:
-        """Safely list tenant entities by allowlisted rdf:type and filter by keyword in Python."""
+        """Safely search tenant entities in Oxigraph by allowlisted rdf:type and keyword filter."""
         safe_tenant = validate_safe_id(tenant_id)
         sparql_type = _RDF_TYPE_ALLOWLIST.get(rdf_type)
         if sparql_type is None:
             raise ValueError(f"Unsupported rdf_type: {rdf_type!r}")
         bounded_limit = max(1, min(limit, 50))
+        needle = keyword.strip().lower()
+        filter_clause = ""
+        if needle:
+            escaped = _escape_sparql_string(needle)
+            filter_clause = (
+                f'  FILTER (CONTAINS(LCASE(STR(?s)), "{escaped}") '
+                f'|| CONTAINS(LCASE(COALESCE(STR(?label), "")), "{escaped}") '
+                f'|| CONTAINS(LCASE(COALESCE(STR(?path), "")), "{escaped}"))\n'
+            )
+
         sparql = f"""
 PREFIX ex: <{_EX_PREFIX}>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -200,32 +215,17 @@ WHERE {{
   OPTIONAL {{ ?s rdfs:label ?label }}
   OPTIONAL {{ ?s ex:sourcePath ?path }}
   OPTIONAL {{ ?s ex:sensitivity ?sensitivity }}
-}}
+{filter_clause}}}
 ORDER BY ?s
-LIMIT 500
+LIMIT {bounded_limit}
 """
         bindings = self._run_sparql_select(sparql)
-        needle = keyword.strip().lower()
-        results: list[dict[str, str]] = []
-        for row in bindings:
-            entity_id = row["s"]["value"].removeprefix(_EX_PREFIX)
-            label = row.get("label", {}).get("value", "")
-            path = row.get("path", {}).get("value", "")
-            sensitivity = row.get("sensitivity", {}).get("value", "")
-            if needle and not (
-                needle in entity_id.lower()
-                or needle in label.lower()
-                or needle in path.lower()
-            ):
-                continue
-            results.append(
-                {
-                    "entity_id": entity_id,
-                    "label": label,
-                    "source_path": path,
-                    "sensitivity": sensitivity,
-                }
-            )
-            if len(results) >= bounded_limit:
-                break
-        return results
+        return [
+            {
+                "entity_id": row["s"]["value"].removeprefix(_EX_PREFIX),
+                "label": row.get("label", {}).get("value", ""),
+                "source_path": row.get("path", {}).get("value", ""),
+                "sensitivity": row.get("sensitivity", {}).get("value", ""),
+            }
+            for row in bindings
+        ]
