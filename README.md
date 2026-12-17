@@ -1,0 +1,52 @@
+# agent-fullspec-local
+
+16GB RAM（Windows WSL2 / macOS）でも動作する、**オントロジーだけで担えない領域（状態遷移・実行時認可・RAG/記憶・観測）を含めたフルスペック AI エージェント開発スケルトン**です。
+
+APIキーなし（`LLM_PROVIDER=mock` / `EMBEDDING_PROVIDER=local`）で全層が即座に動作し、環境変数の切替だけで OpenAI / Gemini / Anthropic や Replay テストへ移行できます。
+
+## 構成レイヤーと Web UI
+
+| レイヤー | コンポーネント | ポート (`127.0.0.1`) | 役割 |
+|---|---|---|---|
+| オントロジー・制約検証 | **Oxigraph** + **pySHACL** | `17878` | RDF/OWL 知識グラフ、依存関係推論（`dependsOn+`）、SHACL スキーマ検証 |
+| 手順・状態遷移（耐久実行） | **Temporal** | `17233` (gRPC) / `18233` (UI) | リトライ、タイムアウト、Human-in-the-Loop シグナル待機 |
+| 実行時認可・ガードレール | **OPA (Rego)** | `18181` | テナント越境（IDOR）防止、ロール制限、高リスク承認ゲート（Fail-Closed） |
+| RAG・ベクトル検索 | **Qdrant** | `16333` (`/dashboard`) | テナント・ロール必須フィルタ付き検索 |
+| 冪等台帳・記憶 | **PostgreSQL 16** | `15432` | `idempotency_key` 一意制約による重複実行防止・会話記憶 |
+| 可観測性・トレース | **Arize Phoenix** | `16006` (UI/OTLP) | OpenTelemetry トレース収集・確認 |
+
+---
+
+## クイックスタート（WSL2 / macOS）
+
+```bash
+git clone https://github.com/tonny-lec/agent-fullspec-local.git
+cd agent-fullspec-local
+cp .env.example .env
+docker compose up -d
+uv sync
+uv run agent health
+uv run agent seed
+uv run agent demo
+uv run pytest -v
+```
+
+### ブラウザで確認できる画面
+- Temporal Web UI: http://127.0.0.1:18233
+- Arize Phoenix UI: http://127.0.0.1:16006
+- Oxigraph SPARQL UI: http://127.0.0.1:17878
+- Qdrant Dashboard: http://127.0.0.1:16333/dashboard
+
+---
+
+## 実務向けカスタマイズ箇所
+
+1. **オントロジー・制約**：`ontology/schema.ttl`、`ontology/shapes.shacl.ttl`、`ontology/seed_data.ttl`
+2. **認可ポリシー**：`policies/agent_authz.rego`（OPA が `--watch` で自動リロード）
+3. **LLM プロバイダ切替**：`.env` の `LLM_PROVIDER` を `openai` / `gemini` / `anthropic` / `replay` / `record` に変更し、対応する API キーを設定（`SSL_CERT_FILE` がある社内環境にも対応）
+
+## 停止・クリーンアップ
+
+```bash
+docker compose down
+```

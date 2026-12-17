@@ -1,0 +1,67 @@
+@prefix ex:   <http://example.org/agent#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/agent>
+    a owl:Ontology ;
+    rdfs:label "Generic Agent Skeleton Ontology"@en .
+
+# Core Classes
+ex:Actor a owl:Class ;
+    rdfs:label "Actor"@en ;
+    rdfs:comment "A human or automated principal requesting an action."@en .
+
+ex:Resource a owl:Class ;
+    rdfs:label "Resource"@en ;
+    rdfs:comment "A managed entity owned by a tenant."@en .
+
+ex:ActionRequest a owl:Class ;
+    rdfs:label "ActionRequest"@en ;
+    rdfs:comment "A bounded, idempotent request to operate on a Resource."@en .
+
+ex:Document a owl:Class ;
+    rdfs:label "Document"@en ;
+    rdfs:comment "A knowledge base document linked to a Resource."@en .
+
+# Object Properties
+ex:actor a owl:ObjectProperty ;
+    rdfs:domain ex:ActionRequest ;
+    rdfs:range ex:Actor .
+
+ex:targetResource a owl:ObjectProperty ;
+    rdfs:domain ex:ActionRequest ;
+    rdfs:range ex:Resource .
+
+ex:dependsOn a owl:ObjectProperty, owl:TransitiveProperty ;
+    rdfs:domain ex:Resource ;
+    rdfs:range ex:Resource .
+
+ex:aboutResource a owl:ObjectProperty ;
+    rdfs:domain ex:Document ;
+    rdfs:range ex:Resource .
+
+# Datatype Properties
+ex:tenantId a owl:DatatypeProperty ;
+    rdfs:range xsd:string .
+
+ex:role a owl:DatatypeProperty ;
+    rdfs:domain ex:Actor ;
+    rdfs:range xsd:string .
+
+ex:sensitivity a owl:DatatypeProperty ;
+    rdfs:domain ex:Resource ;
+    rdfs:range xsd:string .
+
+ex:actionType a owl:DatatypeProperty ;
+    rdfs:domain ex:ActionRequest ;
+    rdfs:range xsd:string .
+
+ex:riskLevel a owl:DatatypeProperty ;
+    rdfs:domain ex:ActionRequest ;
+    rdfs:range xsd:string .
+
+ex:idempotencyKey a owl:DatatypeProperty ;
+    rdfs:domain ex:ActionRequest ;
+    rdfs:range xsd:string .

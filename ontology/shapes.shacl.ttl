@@ -1,0 +1,58 @@
+@prefix ex:   <http://example.org/agent#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+ex:ActionRequestShape
+    a sh:NodeShape ;
+    sh:targetClass ex:ActionRequest ;
+    sh:property [
+        sh:path ex:actor ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+    ] ;
+    sh:property [
+        sh:path ex:targetResource ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+    ] ;
+    sh:property [
+        sh:path ex:actionType ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:in ( "read" "propose" "execute" ) ;
+    ] ;
+    sh:property [
+        sh:path ex:riskLevel ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:in ( "low" "high" ) ;
+    ] ;
+    sh:property [
+        sh:path ex:idempotencyKey ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:minLength 3 ;
+    ] .
+
+ex:ResourceShape
+    a sh:NodeShape ;
+    sh:targetClass ex:Resource ;
+    sh:property [
+        sh:path ex:tenantId ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:minLength 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:sensitivity ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:in ( "public" "internal" "restricted" ) ;
+    ] .

@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal, cast
+
+import httpx
+from pyshacl import validate as shacl_validate
+from rdflib import Graph, Literal as RDFLiteral, Namespace, RDF
+
+from agent_fullspec.config import Settings
+from agent_fullspec.models import ActionRequestInput, ResourceRef, validate_safe_id
+
+EX = Namespace("http://example.org/agent#")
+_EX_PREFIX = "http://example.org/agent#"
+
+
+def _safe_ex_uri(entity_id: str):
+    validated = validate_safe_id(entity_id)
+    return EX[validated]
+
+
+def validate_action_request_shacl(
+    req: ActionRequestInput,
+    shapes_path: Path,
+    resource: ResourceRef | None = None,
+) -> tuple[bool, str]:
+    """Build an RDF graph from validated request models and validate against SHACL shapes."""
+    data_graph = Graph()
+    data_graph.bind("ex", EX)
+
+    req_uri = _safe_ex_uri(f"req-{req.idempotency_key}")
+    actor_uri = _safe_ex_uri(req.actor.actor_id)
+    res_uri = _safe_ex_uri(req.target_resource_id)
+
+    data_graph.add((req_uri, RDF.type, EX.ActionRequest))
+    data_graph.add((req_uri, EX.actor, actor_uri))
+    data_graph.add((req_uri, EX.targetResource, res_uri))
+    data_graph.add((req_uri, EX.actionType, RDFLiteral(req.action_type)))
+    data_graph.add((req_uri, EX.riskLevel, RDFLiteral(req.risk_level)))
+    data_graph.add((req_uri, EX.idempotencyKey, RDFLiteral(req.idempotency_key)))
+
+    if resource is not None:
+        data_graph.add((res_uri, RDF.type, EX.Resource))
+        data_graph.add((res_uri, EX.tenantId, RDFLiteral(resource.tenant_id)))
+        data_graph.add((res_uri, EX.sensitivity, RDFLiteral(resource.sensitivity)))
+
+    shapes_graph = Graph()
+    shapes_graph.parse(str(shapes_path), format="turtle")
+
+    conforms, _, results_text = shacl_validate(
+        data_graph,
+        shacl_graph=shapes_graph,
+        inference="none",
+        abort_on_first=False,
+    )
+    return bool(conforms), str(results_text)[:4000]
+
+
+class OxigraphClient:
+    """HTTP SPARQL / Graph Store client for Oxigraph with explicit timeouts and ID safety."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._base_url = settings.oxigraph_url.rstrip("/")
+        self._timeout = settings.http_timeout_sec
+        self._ssl_context = settings.get_ssl_context()
+
+    def _client(self) -> httpx.Client:
+        return httpx.Client(timeout=self._timeout, verify=self._ssl_context)
+
+    def health_check(self) -> bool:
+        query = "ASK { ?s ?p ?o }"
+        try:
+            with self._client() as client:
+                resp = client.post(
+                    f"{self._base_url}/query",
+                    content=query,
+                    headers={
+                        "Content-Type": "application/sparql-query",
+                        "Accept": "application/sparql-results+json",
+                    },
+                )
+                return resp.status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    def seed_files(self, ttl_paths: list[Path]) -> None:
+        """Replace the default graph cleanly with the provided Turtle ontology & seed files."""
+        merged = Graph()
+        for path in ttl_paths:
+            merged.parse(str(path), format="turtle")
+        payload = merged.serialize(format="turtle")
+        with self._client() as client:
+            resp = client.put(
+                f"{self._base_url}/store?default",
+                content=payload,
+                headers={"Content-Type": "text/turtle"},
+            )
+            resp.raise_for_status()
+
+    def get_resource(self, resource_id: str) -> ResourceRef | None:
+        safe_id = validate_safe_id(resource_id)
+        sparql = f"""
+PREFIX ex: <{_EX_PREFIX}>
+SELECT ?tenantId ?sensitivity
+WHERE {{
+  ex:{safe_id} a ex:Resource ;
+              ex:tenantId ?tenantId ;
+              ex:sensitivity ?sensitivity .
+}}
+LIMIT 1
+"""
+        with self._client() as client:
+            resp = client.post(
+                f"{self._base_url}/query",
+                content=sparql,
+                headers={
+                    "Content-Type": "application/sparql-query",
+                    "Accept": "application/sparql-results+json",
+                },
+            )
+            resp.raise_for_status()
+            bindings = resp.json().get("results", {}).get("bindings", [])
+        if not bindings:
+            return None
+        row = bindings[0]
+        sensitivity_raw = row["sensitivity"]["value"]
+        if sensitivity_raw not in ("public", "internal", "restricted"):
+            raise ValueError(f"Unexpected sensitivity value in graph: {sensitivity_raw!r}")
+        return ResourceRef(
+            resource_id=safe_id,
+            tenant_id=row["tenantId"]["value"],
+            sensitivity=cast(Literal["public", "internal", "restricted"], sensitivity_raw),
+        )
+
+    def get_dependencies(self, resource_id: str, limit: int = 50) -> list[str]:
+        safe_id = validate_safe_id(resource_id)
+        bounded_limit = max(1, min(limit, 100))
+        sparql = f"""
+PREFIX ex: <{_EX_PREFIX}>
+SELECT DISTINCT ?dep
+WHERE {{
+  ex:{safe_id} ex:dependsOn+ ?dep .
+}}
+ORDER BY ?dep
+LIMIT {bounded_limit}
+"""
+        with self._client() as client:
+            resp = client.post(
+                f"{self._base_url}/query",
+                content=sparql,
+                headers={
+                    "Content-Type": "application/sparql-query",
+                    "Accept": "application/sparql-results+json",
+                },
+            )
+            resp.raise_for_status()
+            bindings = resp.json().get("results", {}).get("bindings", [])
+        deps: list[str] = []
+        for row in bindings:
+            uri = row["dep"]["value"]
+            deps.append(uri.removeprefix(_EX_PREFIX))
+        return deps

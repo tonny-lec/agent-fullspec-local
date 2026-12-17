@@ -1,0 +1,82 @@
+services:
+  oxigraph:
+    image: oxigraph/oxigraph:latest
+    container_name: agent-oxigraph
+    ports:
+      - "127.0.0.1:17878:7878"
+    command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
+    volumes:
+      - oxigraph_data:/data
+    mem_limit: 256m
+    restart: unless-stopped
+
+  temporal:
+    image: temporalio/temporal:latest
+    container_name: agent-temporal
+    ports:
+      - "127.0.0.1:17233:7233"
+      - "127.0.0.1:18233:8233"
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/tmp/temporal.db"]
+    mem_limit: 384m
+    restart: unless-stopped
+
+  opa:
+    image: openpolicyagent/opa:latest
+    container_name: agent-opa
+    ports:
+      - "127.0.0.1:18181:8181"
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--watch", "/policies"]
+    volumes:
+      - ./policies:/policies:ro
+    mem_limit: 128m
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: agent-qdrant
+    ports:
+      - "127.0.0.1:16333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    mem_limit: 256m
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: agent-postgres
+    ports:
+      - "127.0.0.1:15432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdev_not_for_prod}
+      POSTGRES_DB: ${POSTGRES_DB:-agentdb}
+    volumes:
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agent} -d ${POSTGRES_DB:-agentdb}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 256m
+    restart: unless-stopped
+
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    container_name: agent-phoenix
+    ports:
+      - "127.0.0.1:16006:6006"
+      - "127.0.0.1:14317:4317"
+    environment:
+      PHOENIX_WORKING_DIR: /data
+      PHOENIX_ENABLE_AUTH: "false"
+    volumes:
+      - phoenix_data:/data
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  oxigraph_data:
+  qdrant_data:
+  postgres_data:
+  phoenix_data:

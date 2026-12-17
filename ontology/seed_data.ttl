@@ -1,0 +1,43 @@
+@prefix ex:   <http://example.org/agent#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+# Tenant A Actors
+ex:actor-op-a a ex:Actor ;
+    rdfs:label "Tenant A Operator"@en ;
+    ex:tenantId "tenant-a" ;
+    ex:role "operator" .
+
+ex:actor-viewer-a a ex:Actor ;
+    rdfs:label "Tenant A Viewer"@en ;
+    ex:tenantId "tenant-a" ;
+    ex:role "viewer" .
+
+# Tenant B Actor
+ex:actor-op-b a ex:Actor ;
+    rdfs:label "Tenant B Operator"@en ;
+    ex:tenantId "tenant-b" ;
+    ex:role "operator" .
+
+# Tenant A Resources (Dependency chain: res-api -> res-worker -> res-db)
+ex:res-api a ex:Resource ;
+    rdfs:label "Sample API Resource"@en ;
+    ex:tenantId "tenant-a" ;
+    ex:sensitivity "internal" ;
+    ex:dependsOn ex:res-worker .
+
+ex:res-worker a ex:Resource ;
+    rdfs:label "Sample Worker Resource"@en ;
+    ex:tenantId "tenant-a" ;
+    ex:sensitivity "internal" ;
+    ex:dependsOn ex:res-db .
+
+ex:res-db a ex:Resource ;
+    rdfs:label "Sample Database Resource"@en ;
+    ex:tenantId "tenant-a" ;
+    ex:sensitivity "restricted" .
+
+# Tenant B Resource
+ex:res-secret-b a ex:Resource ;
+    rdfs:label "Tenant B Restricted Resource"@en ;
+    ex:tenantId "tenant-b" ;
+    ex:sensitivity "restricted" .

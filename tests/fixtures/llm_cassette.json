@@ -1,0 +1,11 @@
+{
+  "default": {
+    "provider": "replay",
+    "summary": "Replayed deterministic plan from cassette.",
+    "recommended_steps": [
+      "Check SHACL & ontology dependencies",
+      "Evaluate OPA policy",
+      "Commit idempotently"
+    ]
+  }
+}
