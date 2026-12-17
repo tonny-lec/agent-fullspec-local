@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import socket
+import subprocess
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import httpx
 from temporalio.client import WorkflowFailureError
@@ -158,6 +160,100 @@ async def _run_worker_async(settings: Settings) -> None:
         await worker.run()
 
 
+def cmd_init_local(settings: Settings) -> int:
+    from agent_fullspec.ingest.pipeline import scaffold_local_workspace
+
+    manifest_path = scaffold_local_workspace(settings)
+    print(f"Created/verified local workspace manifest: {manifest_path}")
+    print("Edit local_workspace/sources.yaml to point to your nested repo / docs / CSV / DB / API, then run:")
+    print("  uv run agent ingest")
+    return 0
+
+
+def cmd_ingest(settings: Settings, manifest_arg: str) -> int:
+    from agent_fullspec.ingest.pipeline import ingest_all, load_manifest
+
+    manifest_path = settings.resolve_path(manifest_arg)
+    if not manifest_path.exists():
+        print(f"Manifest not found: {manifest_path}. Run `uv run agent init-local` first.")
+        return 1
+    manifest = load_manifest(manifest_path)
+    summary = ingest_all(manifest, settings, push_to_stores=True)
+    print(
+        f"Ingested {summary.total_chunks} chunk(s) and {summary.total_triples} RDF triple(s) "
+        f"-> {summary.output_ttl_path}"
+    )
+    for src in summary.sources:
+        print(f"  - {src.name} ({src.type}): chunks={src.chunks}, triples={src.triples_added}")
+    return 0
+
+
+def cmd_ask(
+    settings: Settings,
+    query: str,
+    tenant_id: str,
+    role: str,
+    resource_id: str | None,
+) -> int:
+    if resource_id:
+        deps = OxigraphClient(settings).get_dependencies(resource_id)
+        print(f"[Ontology dependencies for {resource_id}]: {deps}")
+
+    hits = RagStore(settings).search(query=query, tenant_id=tenant_id, actor_role=role, limit=5)
+    print(f"[RAG hits for tenant={tenant_id}, role={role}]: {len(hits)}")
+    for hit in hits:
+        snippet = hit.content[:160].replace("\n", " ")
+        print(f"  - ({hit.score:.3f}) [{hit.doc_id}] {hit.title}: {snippet}")
+    return 0
+
+
+def cmd_guard(settings: Settings) -> int:
+    root = settings.project_root
+    if not (root / ".git").exists():
+        print("Not a git repository; cannot verify git ignore/staging hygiene.")
+        return 1
+
+    ignore_targets = ["local_workspace", "policies/local/test.rego", ".env"]
+    ok = True
+    for target in ignore_targets:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "-q", target],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            shell=False,
+        )
+        if proc.returncode != 0:
+            print(f"[FAIL] Not ignored by git: {target}")
+            ok = False
+        else:
+            print(f"[OK  ] Ignored by git: {target}")
+
+    staged_proc = subprocess.run(
+        ["git", "-C", str(root), "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+        shell=False,
+    )
+    for line in staged_proc.stdout.splitlines():
+        path_str = line.strip()
+        if (
+            path_str == ".env"
+            or path_str.startswith("local_workspace/")
+            or (path_str.startswith("policies/local/") and path_str.endswith(".rego"))
+        ):
+            print(f"[FAIL] Sensitive/local file is staged for commit: {path_str}")
+            ok = False
+
+    if ok:
+        print("[OK  ] Git hygiene guard passed.")
+        return 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent", description="Full-spec local AI agent CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -165,6 +261,18 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("seed", help="Load ontology, Qdrant docs, and Postgres schema")
     sub.add_parser("demo", help="Run 3 end-to-end scenarios via Temporal + Phoenix")
     sub.add_parser("worker", help="Run standalone Temporal worker")
+    sub.add_parser("init-local", help="Create gitignored local_workspace/ skeleton")
+
+    ingest_p = sub.add_parser("ingest", help="Ingest read-only sources into Oxigraph and Qdrant")
+    ingest_p.add_argument("--manifest", default="local_workspace/sources.yaml")
+
+    ask_p = sub.add_parser("ask", help="Query ACL-filtered RAG and optional ontology dependencies")
+    ask_p.add_argument("query")
+    ask_p.add_argument("--tenant", default="tenant-a")
+    ask_p.add_argument("--role", default="operator", choices=["viewer", "operator", "admin"])
+    ask_p.add_argument("--resource", default=None)
+
+    sub.add_parser("guard", help="Verify gitignore & staging hygiene for local_workspace and .env")
 
     args = parser.parse_args(argv)
     settings = get_settings()
@@ -178,6 +286,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "worker":
         asyncio.run(_run_worker_async(settings))
         return 0
+    if args.command == "init-local":
+        return cmd_init_local(settings)
+    if args.command == "ingest":
+        return cmd_ingest(settings, args.manifest)
+    if args.command == "ask":
+        return cmd_ask(settings, args.query, args.tenant, args.role, args.resource)
+    if args.command == "guard":
+        return cmd_guard(settings)
     return 1
 
 

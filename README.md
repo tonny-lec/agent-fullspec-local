@@ -45,6 +45,22 @@ uv run pytest -v
 2. **認可ポリシー**：`policies/agent_authz.rego`（OPA が `--watch` で自動リロード）
 3. **LLM プロバイダ切替**：`.env` の `LLM_PROVIDER` を `openai` / `gemini` / `anthropic` / `replay` / `record` に変更し、対応する API キーを設定（`SSL_CERT_FILE` がある社内環境にも対応）
 
+## 実務データの取り込み（入れ子リポジトリ・非公開運用）
+
+実務プロジェクトのリポジトリを一切汚さず、外側のハーネスフォルダ側（`.gitignore` 対象）にだけ知識とポリシーを取り込めます。
+
+```bash
+uv run agent init-local   # local_workspace/ を生成（.gitignore 済み）
+uv run agent guard        # local_workspace / .env / policies/local/*.rego の除外確認
+# local_workspace/sources.yaml に実務フォルダ・CSV/Excel・DB・ローカルAPIを記述
+uv run agent ingest       # 読み取り専用で Oxigraph + Qdrant に取込
+uv run agent ask "検索語" --tenant tenant-a --role operator
+```
+
+- **実務向けオントロジー追加**：`local_workspace/ontology/*.ttl`（自動マージ）
+- **実務向け認可ルール追加**：`policies/local/*.rego`（OPA が `--watch` で自動リロード、`.gitignore` 済み）
+- **安全境界**：取り込み対象の `.env` / 秘密鍵 / シークレット列は自動除外・マスクされ、外部ディレクトリへのシンボリックリンク脱出も拒否されます。
+
 ## 停止・クリーンアップ
 
 ```bash

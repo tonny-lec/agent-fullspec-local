@@ -4,7 +4,10 @@ import hashlib
 import math
 import re
 import uuid
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from agent_fullspec.ingest.models import IngestedChunk
 
 import httpx
 from qdrant_client import QdrantClient
@@ -137,6 +140,29 @@ class RagStore:
             )
         self._client.upsert(collection_name=self._collection, points=points, wait=True)
         return len(points)
+
+    def upsert_chunks(self, chunks: list[IngestedChunk], batch_size: int = 64) -> int:
+        """Upsert ingested business chunks into Qdrant in bounded batches."""
+        if not chunks:
+            return 0
+        self.ensure_collection()
+        total = 0
+        for idx in range(0, len(chunks), batch_size):
+            batch = chunks[idx : idx + batch_size]
+            points: list[PointStruct] = []
+            for chunk in batch:
+                point_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk.doc_id))
+                vector = self._embedder.embed(f"{chunk.title} {chunk.content}")
+                points.append(
+                    PointStruct(
+                        id=point_uuid,
+                        vector=vector,
+                        payload=chunk.model_dump(),
+                    )
+                )
+            self._client.upsert(collection_name=self._collection, points=points, wait=True)
+            total += len(points)
+        return total
 
     def search(
         self,

@@ -7,6 +7,8 @@ __pycache__/
 *.crt
 .DS_Store
 data/
+local_workspace/
+policies/local/*.rego
 dist/
 build/
 *.egg-info/

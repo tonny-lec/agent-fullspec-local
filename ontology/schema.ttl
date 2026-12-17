@@ -65,3 +65,41 @@ ex:riskLevel a owl:DatatypeProperty ;
 ex:idempotencyKey a owl:DatatypeProperty ;
     rdfs:domain ex:ActionRequest ;
     rdfs:range xsd:string .
+
+# Extended Resource Subclasses for Ingested Workspaces
+ex:Repository a owl:Class ;
+    rdfs:subClassOf ex:Resource ;
+    rdfs:label "Repository"@en .
+
+ex:CodeModule a owl:Class ;
+    rdfs:subClassOf ex:Resource ;
+    rdfs:label "CodeModule"@en .
+
+ex:DatabaseTable a owl:Class ;
+    rdfs:subClassOf ex:Resource ;
+    rdfs:label "DatabaseTable"@en .
+
+ex:TabularRecord a owl:Class ;
+    rdfs:subClassOf ex:Resource ;
+    rdfs:label "TabularRecord"@en .
+
+ex:ApiItem a owl:Class ;
+    rdfs:subClassOf ex:Resource ;
+    rdfs:label "ApiItem"@en .
+
+# Extended Properties for Ingested Artifacts
+ex:containsModule a owl:ObjectProperty ;
+    rdfs:domain ex:Repository ;
+    rdfs:range ex:CodeModule .
+
+ex:sourcePath a owl:DatatypeProperty ;
+    rdfs:domain ex:Resource ;
+    rdfs:range xsd:string .
+
+ex:language a owl:DatatypeProperty ;
+    rdfs:domain ex:CodeModule ;
+    rdfs:range xsd:string .
+
+ex:hasColumn a owl:DatatypeProperty ;
+    rdfs:domain ex:DatabaseTable ;
+    rdfs:range xsd:string .
